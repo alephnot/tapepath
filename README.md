@@ -97,6 +97,15 @@ The test suite (62 tests) roundtrip-decodes generated WAVs through the
 same mean-crossing analysis the hardware uses, with golden hashes pinning
 the verified output against regressions.
 
+## Performance
+
+Encoding is never the bottleneck. End-to-end (process start to WAV on
+disk, identical flags) a 64K Cuttle Cart image takes ~4ms — about 2x
+faster than makewav 5.0 on the same input; smaller ROMs are tied at the
+~1ms process-startup floor. As a library, `cargo run --release --example
+bench` measures the raw encode of a 64K image at ~3.5–3.9 GB/s mono and
+~5.1 GB/s stereo (44.1kHz, worst case).
+
 ## Credits
 
 tapepath is a Rust port of JetSetIlly's `supercharge` Go package
