@@ -1,4 +1,6 @@
-# tapepath
+<p align="center">
+  <img src="assets/banner.png" alt="tapepath — Atari 2600 ROM to cassette-tape audio" width="100%">
+</p>
 
 Turn Atari 2600 ROM images into audio — the tape path into the Starpath.
 
