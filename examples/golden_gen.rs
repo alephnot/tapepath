@@ -33,9 +33,9 @@ fn main() {
             o.waveform = Waveform::Square;
             o
         }),
-        ("std4k_f0", rom4k.clone(), {
+        ("std4k_f1", rom4k.clone(), {
             let mut o = Options::for_rom(&rom4k).unwrap();
-            o.speed = 0;
+            o.speed = 1;
             o
         }),
         ("std4k_22k", rom4k.clone(), {

@@ -10,8 +10,8 @@
 //! mistimed encoder has nowhere to hide.
 
 use tapepath::{
-    convert, convert_multi, convert_raw, signal_info, validate, BankMode, ConvertError, Format,
-    Load, Options, ValidateError, Waveform,
+    convert, convert_multi, convert_raw, convert_raw_multi, signal_info, validate, BankMode,
+    ConvertError, Format, Load, Options, ValidateError, Waveform,
 };
 
 fn parse_wav(wav: &[u8]) -> (u16, u32, u16, Vec<u8>) {
@@ -187,8 +187,16 @@ fn decode_wav(wav: &[u8], sig: Sig) -> Tape {
     tape
 }
 
-/// The default encoder settings: (6, 10) bits, 51-sample clearing tone.
+/// The default Supercharger encoder settings: speed 0, 44kHz ->
+/// (15, 21) samples per bit, 51-sample clearing tone.
 const STD_SIG: Sig = Sig {
+    zero: 15,
+    one: 21,
+    tone: 51,
+};
+
+/// The default Cuttle Cart encoder settings: speed 1 -> (6, 10).
+const CC_SIG: Sig = Sig {
     zero: 6,
     one: 10,
     tone: 51,
@@ -256,6 +264,7 @@ fn options_defaults_match_makewav() {
         assert_eq!(opts.progress_speed, None, "speed uses the formula");
         assert_eq!(opts.multiload, 0);
         assert!(opts.pack_blank_pages);
+        assert_eq!(opts.speed, 0, "Supercharger default speed");
     }
 }
 
@@ -316,8 +325,8 @@ fn raw_stream_decodes_from_wav_exactly() {
     // invariant across encoder configurations: the tone-decoded WAV
     // bitstream is byte-identical to the raw stream written by convert_raw
     for (waveform, speed, format, sig) in [
-        (Waveform::Sine, 1, Format::Mono44, STD_SIG),
-        (Waveform::Square, 1, Format::Mono44, STD_SIG),
+        (Waveform::Sine, 1, Format::Mono44, CC_SIG),
+        (Waveform::Square, 1, Format::Mono44, CC_SIG),
         (
             Waveform::Square,
             0,
@@ -732,7 +741,7 @@ fn cuttle_cart_bank_modes() {
     let mut wav = Vec::new();
     let report = convert(&rom8k, &opts, &mut wav).unwrap();
     assert_eq!(report.blocks.len(), 32);
-    let tape = decode_wav(&wav, STD_SIG);
+    let tape = decode_wav(&wav, CC_SIG);
     assert_eq!(tape.loads[0].header[3], 32);
     assert_eq!(
         u16::from_le_bytes([tape.loads[0].header[0], tape.loads[0].header[1]]),
@@ -744,11 +753,12 @@ fn cuttle_cart_bank_modes() {
     // 12K image without -b defaults to the first matching mode (FA)
     let rom12k = vec![1u8; 12288];
     let mut opts12 = Options::for_rom_cc(&rom12k, None).unwrap();
+    assert_eq!(opts12.speed, 1, "Cuttle Cart default speed");
     opts12.pack_blank_pages = false;
     assert_eq!(opts12.config_byte, 0xe0, "FA control byte");
     let mut wav = Vec::new();
     convert(&rom12k, &opts12, &mut wav).unwrap();
-    let tape = decode_wav(&wav, STD_SIG);
+    let tape = decode_wav(&wav, CC_SIG);
     // page 32+ carries the 32s wrap of the generalized formula
     assert_eq!(
         tape.loads[0].blocks[32].0 & 0xe0,
@@ -843,21 +853,27 @@ fn widths_are_strictly_bimodal() {
     let distinct: std::collections::BTreeSet<usize> = widths.into_iter().collect();
     assert_eq!(
         distinct.iter().copied().collect::<Vec<_>>(),
-        vec![6, 10, 51]
+        vec![15, 21, 51]
     );
 }
 
 #[test]
 fn signal_info_widths_match_theory() {
-    // default: speed 1, 44kHz -> 6/10 samples at 22.676us each
+    // default: Supercharger speed 0, 44kHz -> 15/21 samples at 22.676us
     let rom = test_rom(4096);
     let opts = Options::for_rom(&rom).unwrap();
     let si = signal_info(&opts);
-    assert!((si.zero_us - 136.054).abs() < 0.01);
-    assert!((si.one_us - 226.757).abs() < 0.01);
+    assert!((si.zero_us - 340.136).abs() < 0.01);
+    assert!((si.one_us - 476.190).abs() < 0.01);
+    assert!((si.diff_us - 136.054).abs() < 0.01);
+    assert!((si.ratio - 1.400).abs() < 0.001);
+    // the default sits comfortably above the discriminator floor
+    assert!(!si.to_string().contains("floor"));
+    // speed 1 restores the tight 6/10 widths at the floor
+    let mut opts = Options::for_rom(&rom).unwrap();
+    opts.speed = 1;
+    let si = signal_info(&opts);
     assert!((si.diff_us - 90.70).abs() < 0.01);
-    assert!((si.ratio - 1.667).abs() < 0.001);
-    // the default config sits exactly at horton's floor
     assert!(si.to_string().contains("at the ~90us discriminator floor"));
 }
 
@@ -1065,4 +1081,202 @@ fn embedded_container_rejects_inconsistent() {
         Options::for_rom(&short),
         Err(ConvertError::UnsupportedSize(7000))
     ));
+}
+
+// ------------------------------------------------------- makewav parity
+
+#[test]
+fn leader_counts_match_makewav() {
+    // makewav emits hlength-1 leader bytes where hlength =
+    // floor(header_seconds * bytes_per_second); verified byte-for-byte
+    // against the compiled original. speed 0 @44k: bps = 44100/36/4 = 306
+    // -> hlength 306 -> 305 leader bytes; speed 1: bps 689 -> 688.
+    let rom = test_rom(4096);
+    let leader_of = |opts: &Options| {
+        let mut raw = Vec::new();
+        convert_raw(&rom, opts, &mut raw).unwrap();
+        raw.iter().position(|&b| b != 0x55).unwrap()
+    };
+    let opts = Options::for_rom(&rom).unwrap();
+    assert_eq!(opts.speed, 0);
+    assert_eq!(leader_of(&opts), 305);
+    assert_eq!(
+        leader_of(&Options {
+            speed: 1,
+            ..opts.clone()
+        }),
+        688
+    );
+    // -H2 at speed 1: hlength = floor(2*689) = 1378 -> 1377
+    assert_eq!(
+        leader_of(&Options {
+            speed: 1,
+            header_seconds: 2.0,
+            ..opts.clone()
+        }),
+        1377
+    );
+    // tiny -H still meets the 256-byte sync floor (makewav would emit
+    // fewer and produce an unsyncable tape — our floor is deliberate)
+    assert_eq!(
+        leader_of(&Options {
+            header_seconds: 0.1,
+            ..opts.clone()
+        }),
+        256
+    );
+}
+
+#[test]
+fn chained_leader_is_separator_plus_leader() {
+    // makewav's separator loop bound is header_seconds*bps*2 ->
+    // ceil(B)-1 bytes, then the next load's own hlength-1 leader.
+    // speed 0 @44k: sep = ceil(612)-1 = 611, own = 305 -> 916 total.
+    let rom = test_rom(4096);
+    let opts = Options::for_rom(&rom).unwrap();
+    let loads = [
+        Load::new(&rom, opts.clone()),
+        Load::new(
+            &rom,
+            Options {
+                multiload: 1,
+                ..opts.clone()
+            },
+        ),
+    ];
+    let raw = {
+        let mut w = Vec::new();
+        convert_raw_multi(&loads, &mut w).unwrap();
+        w
+    };
+    // a sync byte is a 0x54 preceded by a >=256-byte run of 0x55s; page
+    // data can't fake that on this fixture
+    let mut runs = Vec::new();
+    for i in 256..raw.len() {
+        if raw[i] == 0x54 {
+            let mut j = i;
+            while j > 0 && raw[j - 1] == 0x55 {
+                j -= 1;
+            }
+            if i - j >= 256 {
+                runs.push(i - j);
+            }
+        }
+    }
+    assert_eq!(runs, vec![305, 916], "leader runs before each sync");
+}
+
+#[test]
+fn cc_auto_detect_uses_bank_heuristic() {
+    // makewav's auto-detection: on 8K/16K/32K images without -b, if any
+    // 4K bank's first page isn't uniform-fill of rom[0] the image is
+    // treated as banked and gets the non-SC mode (28/46/F4).
+    let mut rom8k: Vec<u8> = (0..8192)
+        .map(|i| (i as u8).wrapping_mul(53) ^ (i >> 8) as u8)
+        .collect();
+    let opts = Options::for_rom_cc(&rom8k, None).unwrap();
+    assert_eq!(opts.bank_mode, None);
+    assert_eq!(opts.config_byte, 0xd6, "auto 8K -> mode 28");
+
+    // an "unbanked-looking" image (every bank's first page uniform)
+    // keeps the first-match SC variant
+    for b in rom8k.as_chunks_mut::<4096>().0 {
+        b[..256].fill(0x42);
+    }
+    rom8k[0] = 0x42;
+    let opts = Options::for_rom_cc(&rom8k, None).unwrap();
+    assert_eq!(opts.config_byte, 0xf6, "uniform 8K -> mode 28SC");
+
+    // same heuristic at 16K/32K
+    for (size, banked, flat) in [
+        (16384usize, 0x54u8, 0x74u8), // 46 vs 46SC
+        (32768, 0xc2, 0xe2),          // F4 vs F4SC
+    ] {
+        let mut rom: Vec<u8> = (0..size)
+            .map(|i| (i as u8).wrapping_mul(29) ^ (i >> 8) as u8)
+            .collect();
+        assert_eq!(
+            Options::for_rom_cc(&rom, None).unwrap().config_byte,
+            banked,
+            "auto {}K -> non-SC mode",
+            size / 1024
+        );
+        for b in rom.as_chunks_mut::<4096>().0 {
+            b[..256].fill(0x42);
+        }
+        rom[0] = 0x42;
+        assert_eq!(
+            Options::for_rom_cc(&rom, None).unwrap().config_byte,
+            flat,
+            "uniform {}K -> SC mode",
+            size / 1024
+        );
+        // an explicit -b always wins over the heuristic
+        let sc_name = match size {
+            16384 => "46SC",
+            _ => "F4SC",
+        };
+        let opts = Options::for_rom_cc(&rom, BankMode::by_name(sc_name)).unwrap();
+        assert_eq!(opts.config_byte, flat);
+    }
+}
+
+#[test]
+fn bad_seconds_rejected() {
+    let rom = test_rom(4096);
+    let opts = Options::for_rom(&rom).unwrap();
+    let mut w = Vec::new();
+    for bad in [0.0f32, -1.0, f32::NAN, f32::INFINITY, 10.5] {
+        let o = Options {
+            header_seconds: bad,
+            ..opts.clone()
+        };
+        assert!(matches!(
+            convert(&rom, &o, &mut w),
+            Err(ConvertError::BadSeconds("header", _))
+        ));
+        let o = Options {
+            clearing_seconds: bad,
+            ..opts.clone()
+        };
+        assert!(matches!(
+            convert(&rom, &o, &mut w),
+            Err(ConvertError::BadSeconds("clearing", _))
+        ));
+    }
+    // boundary values still work
+    for ok in [0.01f32, 1.0, 10.0] {
+        let o = Options {
+            header_seconds: ok,
+            clearing_seconds: ok,
+            ..opts.clone()
+        };
+        assert!(convert(&rom, &o, &mut w).is_ok());
+    }
+    // and the chained path must error cleanly too — the separator/leader
+    // arithmetic saturates before validation rejects the value
+    let bad = Options {
+        header_seconds: f32::INFINITY,
+        ..opts.clone()
+    };
+    let loads = [Load::new(&rom, opts.clone()), Load::new(&rom, bad)];
+    assert!(matches!(
+        convert_multi(&loads, &mut w),
+        Err(ConvertError::BadSeconds("header", _))
+    ));
+}
+
+#[test]
+fn mb_never_packs_blank_pages() {
+    // deliberate divergence: makewav disables packing only for
+    // auto-detected MB (explicit -bMB still packs, emitting an
+    // incomplete 64K map). We disable packing for MB either way.
+    let mut rom = vec![0u8; 65536];
+    rom[0] = 1;
+    rom[4092] = 0x00;
+    rom[4093] = 0xF0;
+    let auto = Options::for_rom_cc(&rom, None).unwrap();
+    let explicit = Options::for_rom_cc(&rom, Some(BankMode::by_name("MB").unwrap())).unwrap();
+    assert!(!auto.pack_blank_pages);
+    assert!(!explicit.pack_blank_pages);
 }

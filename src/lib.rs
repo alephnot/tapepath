@@ -32,8 +32,9 @@
 //!   + [startlo, starthi, control, count, checksum, multiload, speedlo, speedhi]
 //!   + per emitted page: [bank&page byte, checksum, 256 data bytes]
 //!
-//! Chained loads are separated by an extra 2x leader of 0x55 bytes
-//! (makewav's convention); the tape ends with a 0.5s run of 0x00 bytes.
+//! Chained loads are separated by makewav's separator run of 0x55 bytes
+//! (~2x the per-load leader) followed by the load's own leader; the tape
+//! ends with a 0.5s run of 0x00 bytes.
 //!
 //! # Provenance
 //!
@@ -63,6 +64,14 @@
 //!   (`pg_bank_byte = pageList[page]`, no bounds check): an embedded
 //!   container whose page count exceeds 24 reads out of bounds in the C
 //!   binary. We reject such containers as invalid.
+//! - makewav disables blank-page packing only for *auto-detected* MB
+//!   images — its `-b` flag skips that code path entirely, so an explicit
+//!   `-bMB` still packs blank pages and emits an incomplete 64K map. We
+//!   disable packing for MB either way; packing under MB is incoherent.
+//! - two defaults deliberately differ from makewav's CLI: the target
+//!   defaults to the Supercharger (makewav: Cuttle Cart) and the waveform
+//!   to sine (makewav: square — the Go original's choice). The waveform
+//!   is audio-only; tape bytes are identical either way.
 //!
 //! Smaller upstream-matching behaviors, documented after the audit
 //! (2026-12-22) so they don't look like accidents:
@@ -77,6 +86,12 @@
 //!   10) saturate to 255 here; makewav's C float-to-uchar cast wraps to 0.
 //!   Only reachable with custom -0/-1 lengths; ours is the correct signal.
 //! - makewav's -k values above 2 fall through to stereo; same here.
+//! - makewav's -i rejects clearing tones <= 0.1s (which rejects its own
+//!   default if passed explicitly); we accept any (0,10]s — a shorter
+//!   clearing is harmless.
+//! - makewav's CRC tables auto-detect known games (CommaVid, Parker
+//!   Brothers, Tigervision, Activision, Atari F8, Superchip, M Network)
+//!   and override the bankswitch mode; not ported — pass -b for those.
 
 use std::{fmt, fs, io::Write, path::Path};
 
@@ -427,7 +442,8 @@ pub struct Options {
     pub pack_blank_pages: bool,
     /// Bit waveform; the Go original is equivalent to `Sine`.
     pub waveform: Waveform,
-    /// makewav -f speed level 0..=4 (default 1 = Go's waveforms).
+    /// makewav -f speed level 0..=4. Default follows makewav's per-target
+    /// rule: 0 for the Supercharger, 1 for the Cuttle Cart.
     pub speed: u8,
     /// Explicit zero-bit length in samples, 1..=80 (overrides `speed`).
     pub zero_bit_len: Option<u8>,
@@ -507,6 +523,9 @@ pub enum ConvertError {
     /// sine needs at least 3 samples/cycle, square at least 2 — below
     /// that the tape is physically flat (silence), which is never intent.
     SilentBitLength(u8),
+    /// header_seconds/clearing_seconds outside (0, 10] or non-finite —
+    /// unbounded values would overflow the stream/sample counts.
+    BadSeconds(&'static str, f32),
 }
 
 impl fmt::Display for ConvertError {
@@ -538,6 +557,9 @@ impl fmt::Display for ConvertError {
                 f,
                 "bit length {v} produces a flat, silent waveform at this sample rate"
             ),
+            ConvertError::BadSeconds(field, v) => {
+                write!(f, "bad {field} length {v} (must be finite, > 0 and <= 10)")
+            }
         }
     }
 }
@@ -591,6 +613,20 @@ fn parse_embedded(rom: &[u8]) -> Result<Embedded, ConvertError> {
     })
 }
 
+/// makewav's bank-uniformity probe for auto-detected Cuttle Cart images:
+/// true only when the first page of every 4K bank is a solid fill of
+/// `rom[0]` — the signature of an image that isn't really banked. When it
+/// fails, makewav forces the non-SC mode (28/46/F4) over the first-match
+/// SC variant. Only consulted for 8K/16K/32K images without an explicit
+/// -b, exactly like makewav's `parms.bankSwitchMode < 0` block.
+fn banks_uniform(rom: &[u8]) -> bool {
+    let v = rom[0];
+    rom.as_chunks::<4096>()
+        .0
+        .iter()
+        .all(|bank| bank[..256].iter().all(|&b| b == v))
+}
+
 fn layout_for(
     len: usize,
     target: Target,
@@ -628,7 +664,23 @@ fn layout_for(
                         size: len,
                     })
                 }
-                None => BankMode::for_size(len).ok_or(ConvertError::UnsupportedSize(len))?,
+                None => {
+                    let mode = BankMode::for_size(len).ok_or(ConvertError::UnsupportedSize(len))?;
+                    // makewav's auto-detection: a banked-looking 8K/16K/32K
+                    // image gets the non-SC mode instead of the first-match
+                    // SC variant. makewav then overlays its CRC table for
+                    // known games on top; that part isn't ported.
+                    let forced = match len {
+                        8192 if !banks_uniform(rom) => Some("28"),
+                        16384 if !banks_uniform(rom) => Some("46"),
+                        32768 if !banks_uniform(rom) => Some("F4"),
+                        _ => None,
+                    };
+                    match forced {
+                        Some(name) => BankMode::by_name(name).unwrap(),
+                        None => mode,
+                    }
+                }
             };
             Ok(Layout::Bank {
                 mode,
@@ -691,7 +743,11 @@ impl Options {
             progress_speed: None,
             pack_blank_pages: pack,
             waveform: Waveform::Sine,
-            speed: 1,
+            // makewav's fflag default: speed 0 for -ts, 1 for -tc
+            speed: match target {
+                Target::Supercharger => 0,
+                Target::CuttleCart => 1,
+            },
             zero_bit_len: None,
             one_bit_len: None,
             volume: None,
@@ -741,7 +797,8 @@ pub struct Report {
     /// The page holding the start vector was packed away — the load will
     /// almost certainly crash (included so callers can warn).
     pub entry_page_packed: bool,
-    /// 0x55 leader bytes emitted for this load.
+    /// 0x55 bytes emitted before this load's 0x54 sync — the leader, or
+    /// makewav's separator run plus the leader for chained loads.
     pub leader_bytes: usize,
     /// 0x00 trailer bytes (only meaningful on the last load of a tape).
     pub trailer_bytes: usize,
@@ -1062,12 +1119,28 @@ impl fmt::Display for SignalInfo {
     }
 }
 
-/// Leader length in 0x55 bytes — makewav's formula
-/// floor(seconds * rate/(4*(zero+one))) — at least MIN_LEADER.
+/// Per-load 0x55 leader byte count — makewav's `hlength - 1` where
+/// `hlength = floor(header_seconds * bytes_per_second)` (its loop runs
+/// `k = 1..hlength`), at least MIN_LEADER for the sync requirement.
 fn leader_bytes(opts: &Options) -> usize {
     let (z, o) = bit_lengths(opts);
     let bps = (opts.format.rate() as usize / (z + o)) / 4;
-    ((opts.header_seconds * bps as f32) as usize).max(MIN_LEADER)
+    let hlength = (opts.header_seconds * bps as f32) as usize;
+    hlength.saturating_sub(1).max(MIN_LEADER)
+}
+
+/// 0x55 separator bytes between chained loads — makewav's
+/// `k < header_seconds * bytes_per_second * 2` loop, i.e. `ceil(B) - 1`
+/// bytes for bound `B`.
+fn separator_bytes(opts: &Options) -> usize {
+    let (z, o) = bit_lengths(opts);
+    let bps = (opts.format.rate() as usize / (z + o)) / 4;
+    let bound = opts.header_seconds * bps as f32 * 2.0;
+    if bound <= 1.0 {
+        0
+    } else {
+        (bound.ceil() as usize).saturating_sub(1)
+    }
 }
 
 /// 0x00 trailer byte count so the run lasts END_TONE_SECONDS.
@@ -1085,14 +1158,22 @@ fn bank_byte(fp: usize, init_bank: u8) -> u8 {
 }
 
 /// Per-load byte stream: leader + sync + header + page packets + trailer.
-/// `leader_mult` is 1 normally, 3 for chained loads (makewav writes a 2x
-/// leader separator + the load's own leader).
+/// `leader` is the 0x55 run emitted before the 0x54 sync — the load's own
+/// leader for the first load, separator + leader for chained loads.
 fn build_load_stream(
     rom: &[u8],
     opts: &Options,
-    leader_mult: usize,
+    leader: usize,
     with_trailer: bool,
 ) -> Result<(Vec<u8>, Report), ConvertError> {
+    for (field, v) in [
+        ("header", opts.header_seconds),
+        ("clearing", opts.clearing_seconds),
+    ] {
+        if !(v.is_finite() && v > 0.0 && v <= 10.0) {
+            return Err(ConvertError::BadSeconds(field, v));
+        }
+    }
     for v in [opts.zero_bit_len, opts.one_bit_len].into_iter().flatten() {
         if !(1..=MAX_BIT_LEN).contains(&v) {
             return Err(ConvertError::BadBitLength(v));
@@ -1125,7 +1206,7 @@ fn build_load_stream(
     };
 
     let pack = opts.pack_blank_pages;
-    let mut stream = Vec::with_capacity(leader_bytes(opts) * leader_mult + 9 + pages * 258);
+    let mut stream = Vec::with_capacity(leader + 9 + pages * 258);
     let mut report = Report {
         start_address: opts.entry,
         control_byte: opts.config_byte,
@@ -1136,11 +1217,11 @@ fn build_load_stream(
         blocks: Vec::new(),
         packed_pages: 0,
         entry_page_packed: false,
-        leader_bytes: leader_bytes(opts) * leader_mult,
+        leader_bytes: leader,
         trailer_bytes: if with_trailer { trailer_bytes(opts) } else { 0 },
     };
 
-    stream.resize(leader_bytes(opts) * leader_mult, 0x55);
+    stream.resize(leader, 0x55);
     stream.push(0x54);
 
     // header: written after the page loop in makewav, but fields don't
@@ -1220,19 +1301,21 @@ fn build_load_stream(
     Ok((stream, report))
 }
 
-/// Whole-tape byte stream for one or more loads: first load gets a 1x
-/// leader, chained loads a 3x leader (makewav's 2x separator + leader).
-/// The 0x00 trailer runs once, at the end.
+/// Whole-tape byte stream for one or more loads: the first load gets its
+/// own leader, chained loads get makewav's separator run plus their own
+/// leader. The 0x00 trailer runs once, at the end.
 fn build_stream(loads: &[Load]) -> Result<(Vec<u8>, Vec<Report>), ConvertError> {
     let mut stream = Vec::new();
     let mut reports = Vec::with_capacity(loads.len());
     for (i, load) in loads.iter().enumerate() {
-        let (s, r) = build_load_stream(
-            load.rom,
-            &load.options,
-            if i == 0 { 1 } else { 3 },
-            i == loads.len() - 1,
-        )?;
+        let leader = if i == 0 {
+            leader_bytes(&load.options)
+        } else {
+            // saturating: absurd header_seconds values are rejected inside
+            // build_load_stream before the count is ever used
+            separator_bytes(&load.options).saturating_add(leader_bytes(&load.options))
+        };
+        let (s, r) = build_load_stream(load.rom, &load.options, leader, i == loads.len() - 1)?;
         stream.extend_from_slice(&s);
         reports.push(r);
     }

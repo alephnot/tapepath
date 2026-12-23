@@ -52,9 +52,9 @@ fn golden_streams_and_waveforms() {
             "std4k_sine",
             rom4k.clone(),
             std_opts.clone(),
-            0xb797136122e5a5ef,
-            0x17230d802d58b743,
-            5286,
+            0xd54b873b8379ad3f,
+            0x0241bd761e87aa1d,
+            4626,
         ),
         (
             "std4k_square",
@@ -63,20 +63,20 @@ fn golden_streams_and_waveforms() {
                 waveform: Waveform::Square,
                 ..std_opts.clone()
             },
-            0xb797136122e5a5ef, // same byte stream as sine — waveform is audio-only
-            0xa07525e6cc0fbdbf,
-            5286,
+            0xd54b873b8379ad3f, // same byte stream as sine — waveform is audio-only
+            0xe120d84caa434941,
+            4626,
         ),
         (
-            "std4k_f0",
+            "std4k_f1",
             rom4k.clone(),
             Options {
-                speed: 0,
+                speed: 1,
                 ..std_opts.clone()
             },
-            0xb686beade3837362, // wider bits -> fewer leader/trailer bytes per second
-            0xc214e5c4f14cde14,
-            4627,
+            0xd2a2cd6299f911f4, // narrower bits -> more leader/trailer bytes per second
+            0x9422b7c48a6349eb,
+            5285,
         ),
         (
             "std4k_22k",
@@ -85,9 +85,9 @@ fn golden_streams_and_waveforms() {
                 format: Format::Mono22,
                 ..std_opts.clone()
             },
-            0x5bb7781d1745876d,
-            0x4c2c16b9546aa441,
-            5148,
+            0x059881a7612fa05c,
+            0x5da682788e2c0258,
+            4805,
         ),
         (
             "std4k_stereo",
@@ -96,33 +96,33 @@ fn golden_streams_and_waveforms() {
                 format: Format::Stereo44,
                 ..std_opts.clone()
             },
-            0xb797136122e5a5ef,
-            0xabcec70e30b60013,
-            5286,
+            0xd54b873b8379ad3f,
+            0x03f610dcd79e4f42,
+            4626,
         ),
         (
             "std2k",
             rom2k.clone(),
             Options::for_rom(&rom2k).unwrap(),
-            0xfa087508840f89e3,
-            0x890a0d353d2f3511,
-            3222,
+            0x529f825e6488ccf3,
+            0xbe629f70cf2d6520,
+            2562,
         ),
         (
             "std6k",
             rom6k.clone(),
             Options::for_rom(&rom6k).unwrap(),
-            0x5e9339d0ab747ccb,
-            0x896de28916be7aab,
-            7350,
+            0x009a262aad14b85b,
+            0x1f5dd0e587beb4c4,
+            6690,
         ),
         (
             "cc_f8sc",
             rom8k.clone(),
             Options::for_rom_cc(&rom8k, BankMode::by_name("F8SC")).unwrap(),
-            0x8becc589d623715d,
-            0xb4ecc2788c8ec83b,
-            9414,
+            0xaf864ebf6815de02,
+            0x4fee3ec954acd8d4,
+            9413,
         ),
     ];
 
@@ -147,9 +147,9 @@ fn golden_chain() {
     let loads = [Load::new(&rom4k[..], opts), Load::new(&rom4kb[..], opts2)];
     let mut r = Vec::new();
     convert_raw_multi(&loads, &mut r).unwrap();
-    assert_eq!(r.len(), 11490);
-    assert_eq!(fnv(&r), 0xdfc71aed38ef27c9, "chain raw hash");
+    assert_eq!(r.len(), 9679);
+    assert_eq!(fnv(&r), 0xbcb1284e64baa4f8, "chain raw hash");
     let mut w = Vec::new();
     convert_multi(&loads, &mut w).unwrap();
-    assert_eq!(fnv(&w), 0x748603a3ae5019af, "chain wav hash");
+    assert_eq!(fnv(&w), 0x96082d6e23261637, "chain wav hash");
 }

@@ -22,8 +22,8 @@ CLI tool and a library crate.
 ## Usage
 
 ```
-tapepath game.bin              # writes game.wav
-tapepath -f0 game.bin          # slowest, most conservative tape speed
+tapepath game.bin              # writes game.wav (speed 0, makewav's SC default)
+tapepath -f4 game.bin          # fastest tape speed
 tapepath game1.bin game2+game3 # separate tapes, or + to chain multiload
 tapepath -x FFC8FF,F01299 game.bin  # apply Cheetah cheat codes
 tapepath -d3 game.bin          # verbose: signal analysis, per-page detail
@@ -63,16 +63,17 @@ the Supercharger's documented discriminator constraints (one-bits should
 run ~90us wider than zero-bits; ratio >= 1.25 preferred):
 
 ```
-signal: zero 136.1us (7350Hz), one 226.8us (4410Hz)
-signal margin: diff 90.7us, ratio 1.67 — at the ~90us discriminator floor, hardware-dependent
+signal: zero 340.1us (2939Hz), one 476.2us (2100Hz)
+signal margin: diff 136.1us, ratio 1.40
 ```
 
-The default speed sits exactly at the documented floor; it is what decades
-of makewav tapes have used, and it works. `-f3` buys ratio margin at some
-speed cost; `-f2`/`-f4` narrow the width difference below the floor and
-are predicted unreliable on real hardware. Widths below spec are not a
-hard limit — the BIOS adapts — so treat the verdict as a prior, not a
-verdict on physics.
+The default speed (0 for the Supercharger, matching makewav) sits
+comfortably above the floor. `-f1` tightens the widths to the ~90us
+discriminator floor — what decades of makewav tapes used — and `-f2`/
+`-f4` narrow the difference below it, predicted unreliable on real
+hardware. `-f3` buys ratio margin at some speed cost. Widths below spec
+are not a hard limit — the BIOS adapts — so treat the verdict as a
+prior, not a verdict on physics.
 
 ## Correctness
 
@@ -92,7 +93,7 @@ output for compatible configurations, and the full playback chain has been
 loopback-verified: tapes played through the machine's audio stack and
 re-recorded decode byte-exact, at every speed, rate and format.
 
-The test suite (56 tests) roundtrip-decodes generated WAVs through the
+The test suite (62 tests) roundtrip-decodes generated WAVs through the
 same mean-crossing analysis the hardware uses, with golden hashes pinning
 the verified output against regressions.
 

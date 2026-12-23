@@ -24,7 +24,7 @@ fn usage(prog: &str) {
     println!("  -cXX   control byte, hex (overrides size/mode default)");
     println!("  -sXXXX start address, hex (default: reset vector)");
     println!("  -mXX   multiload byte, hex (chained loads count up from it)");
-    println!("  -f#    speed of load, 0-4 (default 1)");
+    println!("  -f#    speed of load, 0-4 (default 0 for -ts, 1 for -tc)");
     println!("  -0#    zero bit length in samples, 1-80 (overrides -f)");
     println!("  -1#    one bit length in samples, 1-80 (overrides -f)");
     println!("  -w#    waveform: 0 for square, 1 for sine (default 1)");
@@ -50,7 +50,7 @@ struct Cli {
     multiload: Option<u8>,
     target: Target,
     bank_mode: Option<BankMode>,
-    speed: u8,
+    speed: Option<u8>,
     zero_len: Option<u8>,
     one_len: Option<u8>,
     waveform: Waveform,
@@ -74,7 +74,7 @@ impl Default for Cli {
             multiload: None,
             target: Target::Supercharger,
             bank_mode: None,
-            speed: 1,
+            speed: None,
             zero_len: None,
             one_len: None,
             waveform: Waveform::Sine,
@@ -184,7 +184,7 @@ fn main() -> ExitCode {
                             _ => die!("type flag 't' must be 's' or 'c'"),
                         }
                     }
-                    'f' => cli.speed = num!(u8, 10).min(4),
+                    'f' => cli.speed = Some(num!(u8, 10).min(4)),
                     '0' => {
                         let v = num!(u8, 10);
                         if !(1..=80).contains(&v) {
@@ -296,7 +296,9 @@ fn apply_cli(opts: &mut Options, cli: &Cli) {
         opts.pack_blank_pages = false;
     }
     opts.waveform = cli.waveform;
-    opts.speed = cli.speed;
+    if let Some(s) = cli.speed {
+        opts.speed = s;
+    }
     opts.zero_bit_len = cli.zero_len;
     opts.one_bit_len = cli.one_len;
     opts.volume = cli.volume;
