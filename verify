@@ -1,0 +1,123 @@
+#!/bin/bash
+# End-to-end verification of supercharge WAVs through the REAL Supercharger
+# BIOS, emulated by Gopher2600. Tests a matrix of encoding options against
+# the actual BIOS tape-decode loop and reports which combinations load.
+#
+# Requires: the Starpath Supercharger BIOS file (copyrighted, not
+# distributable). Drop "Supercharger BIOS.bin" into any of:
+#   ~/.cache/supercharge-verify/     (preferred)
+#   the current directory
+#   ~/.config/gopher2600/
+set -u
+
+CACHE="$HOME/.cache/supercharge-verify"
+WORK="$CACHE/work"
+REPO="$HOME/Work/tapepath"
+BIN="$REPO/target/release/tapepath"
+
+# ---- locate the BIOS file -------------------------------------------------
+BIOS=""
+for cand in "$CACHE/Supercharger BIOS.bin" "./Supercharger BIOS.bin" \
+            "$HOME/.config/gopher2600/Supercharger BIOS.bin" \
+            "$CACHE/supercharger_bios.bin" "./supercharger_bios.bin"; do
+    if [ -f "$cand" ]; then BIOS="$cand"; break; fi
+done
+if [ -z "$BIOS" ]; then
+    echo "Supercharger BIOS file not found."
+    echo
+    echo "This test boots your WAVs through the actual Starpath BIOS"
+    echo "(copyrighted - you must supply it). Copy your BIOS dump to:"
+    echo
+    echo "    $CACHE/Supercharger BIOS.bin"
+    echo
+    echo "It must be the 2K NTSC dump (md5 4565c1a7abce773e53c75b35414adefd),"
+    echo "the same file Stella/Gopher2600 use."
+    exit 2
+fi
+
+MD5=$(md5sum "$BIOS" 2>/dev/null | awk '{print $1}')
+if [ "$MD5" != "4565c1a7abce773e53c75b35414adefd" ] && \
+   [ "$MD5" != "4a8c743396b8ad69d97e6fd3dd3e3132" ]; then
+    echo "WARNING: $BIOS does not match the known BIOS dumps (md5 $MD5)."
+    echo "Gopher2600 will reject it - is this the right file?"
+    echo
+fi
+
+# ---- build supercharge if needed ------------------------------------------
+if [ ! -x "$BIN" ]; then
+    echo "building supercharge..."
+    (cd "$REPO" && cargo build --release) || { echo "build failed"; exit 2; }
+fi
+
+# ---- harness binary -------------------------------------------------------
+SCTEST="$CACHE/sctest"
+if [ ! -x "$SCTEST" ]; then
+    echo "harness binary missing from cache - see $CACHE/sctest.go" >&2
+    exit 2
+fi
+
+mkdir -p "$WORK" && cd "$WORK" || exit 2
+cp "$BIOS" "Supercharger BIOS.bin"
+
+# ---- generate test ROMs ---------------------------------------------------
+# Each ROM carries a tiny program at the start of file page 0:
+#   LDA #$42 / STA $80 / JMP self      (writes a magic byte to zero-page RAM)
+# and a reset/start vector in the trailer page pointing at its entry.
+python3 - <<'PYEOF'
+code = [0xA9, 0x42, 0x85, 0x80, 0x4C]  # + 2-byte jmp target filled per size
+def make(size, entry, name):
+    rom = bytearray((((i & 0xff) * 37 ^ (i >> 8)) & 0xff) for i in range(size))
+    jmp = entry + 4   # self-loop on the JMP instruction
+    rom[:7] = bytes(code + [jmp & 0xff, jmp >> 8])
+    rom[size-4] = entry & 0xff
+    rom[size-3] = entry >> 8
+    open(name, 'wb').write(bytes(rom))
+# 2k: bank3 is the only bank loaded; config puts bank3 at $F800 -> entry there
+make(2048, 0xF800, 't2k.bin')
+# 4k: banks 2+3; file page 0 -> bank2 -> $F000
+make(4096, 0xF000, 't4k.bin')
+# 6k: banks 1,2,3; file page 0 -> bank1 -> $F000 (config 011)
+make(6144, 0xF000, 't6k.bin')
+print("test ROMs generated")
+PYEOF
+
+# ---- conversion + verification matrix -------------------------------------
+run_case() {
+    local name="$1" layout="$2" rom="$3"; shift 3
+    rm -f tape.wav
+    if ! "$BIN" -o "$@" -O tape.wav "$rom" >/dev/null 2>&1; then
+        echo "$name|CONVERT-FAIL"
+        return
+    fi
+    local out
+    out=$(timeout 600 "$SCTEST" tape.wav "$rom" "$layout" 2>&1)
+    if echo "$out" | grep -q "BIOS LOAD PASS"; then
+        echo "$name|PASS"
+    elif echo "$out" | grep -q "HARNESS ERROR"; then
+        echo "$name|HARNESS-ERR"
+    else
+        echo "$name|FAIL"
+    fi
+    echo "$out" > "$CACHE/last-${name}.log"
+}
+
+echo "running matrix (each case boots the full BIOS decode, please wait)..."
+echo
+RESULTS=$(mktemp)
+{
+run_case "4k-default"  4k t4k.bin
+run_case "4k-square"   4k t4k.bin -w0
+run_case "4k-f0-wide"  4k t4k.bin -f0
+run_case "4k-f4-fast"  4k t4k.bin -f4
+run_case "4k-22khz"    4k t4k.bin -k0
+run_case "4k-stereo"   4k t4k.bin -k2
+run_case "6k-default"  6k t6k.bin
+run_case "2k-default"  2k t2k.bin
+} | tee "$RESULTS" | awk -F'|' '{printf "  %-14s %s\n", $1, $2}'
+
+echo
+PASSES=$(awk -F'|' '$2=="PASS"' "$RESULTS" | wc -l)
+TOTAL=$(wc -l < "$RESULTS")
+echo "$PASSES/$TOTAL combinations loaded successfully through the real BIOS"
+echo "(per-case detail logs: $CACHE/last-*.log)"
+rm -f "$RESULTS"
