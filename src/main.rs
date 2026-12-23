@@ -151,6 +151,12 @@ fn main() -> ExitCode {
                 };
                 let hex = val.strip_prefix("0x").unwrap_or(&val);
                 macro_rules! num {
+                    ($ty:ty, 10) => {
+                        match hex.parse::<$ty>() {
+                            Ok(v) => v,
+                            Err(_) => die!("illegal value for -{}: {}", name, val),
+                        }
+                    };
                     ($ty:ty, $radix:expr) => {
                         match <$ty>::from_str_radix(hex, $radix) {
                             Ok(v) => v,
