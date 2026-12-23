@@ -3,7 +3,7 @@ name = "tapepath"
 version = "1.0.0"
 edition = "2021"
 description = "Encodes Atari 2600 ROM images as audio for the Starpath Supercharger and Cuttle Cart tape interfaces"
-license = "MIT"
+license = "SEE LICENSE IN LICENSE"
 
 [profile.release]
 opt-level = 3

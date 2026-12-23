@@ -116,4 +116,5 @@ engineered and documented in sctech.txt and Kevin Horton's mapper notes;
 the discriminator analysis owes the 1997 stella-list thread with Jim
 Nitchals. Cheat codes use the published Cheetah format.
 
-License: MIT.
+License: MIT + No Claude (MITNC-1.0) — MIT-style terms for everyone
+except Anthropic, PBC. See LICENSE.
